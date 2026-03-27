@@ -1,0 +1,1220 @@
+-- [[ function.lua ]]
+-- PAINEL SNIPER DE BASES (Branco + Minimalista)
+
+repeat task.wait() until game:IsLoaded()
+
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local localPlayer = Players.LocalPlayer
+
+-- [[ CONFIG PATH ]]
+local CONFIG_FILE = localPlayer.Name .. "_sniper_config.json"
+
+-- [[ STATE ]]
+local State = {
+    AutoSniperEnabled = false,
+    SniperMinMillion = 10,
+    PosXScale = 0.5,
+    PosXOff = 150,
+    PosYScale = 0.5,
+    PosYOff = -175
+}
+
+-- Load Config
+local function LoadConfig()
+    if isfile and isfile(CONFIG_FILE) then
+        local success, result = pcall(function()
+            local contents = readfile(CONFIG_FILE)
+            return HttpService:JSONDecode(contents)
+        end)
+        if success and result then
+            if result.AutoSniperEnabled ~= nil then State.AutoSniperEnabled = result.AutoSniperEnabled end
+            if result.SniperMinMillion ~= nil then State.SniperMinMillion = tonumber(result.SniperMinMillion) end
+            if result.PosXScale then
+                State.PosXScale = tonumber(result.PosXScale)
+                State.PosXOff = tonumber(result.PosXOff)
+                State.PosYScale = tonumber(result.PosYScale)
+                State.PosYOff = tonumber(result.PosYOff)
+            end
+        end
+    end
+end
+LoadConfig()
+
+local function SaveConfig()
+    if writefile then
+        pcall(function()
+            writefile(CONFIG_FILE, HttpService:JSONEncode(State))
+        end)
+    end
+end
+
+-- [[ THEME ]]
+local Theme = {
+    Background = Color3.fromRGB(245, 245, 245),
+    Header = Color3.fromRGB(255, 255, 255),
+    AccentMuted = Color3.fromRGB(150, 150, 150),
+    AccentActive = Color3.fromRGB(70, 130, 240),
+    Text = Color3.fromRGB(40, 40, 40),
+    TextLight = Color3.fromRGB(255, 255, 255),
+    Subtitle = Color3.fromRGB(120, 120, 120),
+    InputBox = Color3.fromRGB(225, 225, 225),
+    Outline = Color3.fromRGB(200, 200, 200),
+    ButtonOFF = Color3.fromRGB(210, 210, 210),
+    ButtonON = Color3.fromRGB(70, 130, 240),
+    ButtonAction = Color3.fromRGB(70, 130, 240),
+    ButtonGreen = Color3.fromRGB(46, 204, 113)
+}
+
+-- [[ HELPER FUNCTIONS ]]
+local function parseValue(valText)
+    if not valText then return 0 end
+    local numStr = valText:match("(%d+[.,]?%d*)")
+    if not numStr then return 0 end
+    
+    local num = tonumber((numStr:gsub(",", ".")))
+    if not num then return 0 end
+    
+    if valText:find("T") then return num * 1000000 
+    elseif valText:find("B") then return num * 1000 
+    elseif valText:find("M") then return num end
+    return num / 1000000
+end
+
+local function TeleportTo(item)
+    local p = Players.LocalPlayer
+    if p and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
+        local targetPart = item:IsA("Model") and (item.PrimaryPart or item:FindFirstChildWhichIsA("BasePart")) or item
+        if targetPart and targetPart:IsA("BasePart") then
+            p.Character.HumanoidRootPart.CFrame = targetPart.CFrame + Vector3.new(0, 3, 0)
+        end
+    end
+end
+
+local function BuyItem(item)
+    for _, desc in ipairs(item:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") then
+            -- Tenta forçar a compra
+            pcall(function() fireproximityprompt(desc) end)
+            break
+        end
+    end
+end
+
+local function GetBaseOwnerInfo(baseName)
+    local ownerName = nil
+    local isGrabbing = false
+    
+    local serverBases = workspace:FindFirstChild("Server") and workspace.Server:FindFirstChild("Bases")
+    if serverBases then
+        local targetBase = serverBases:FindFirstChild(baseName)
+        if targetBase then
+            local sign = targetBase:FindFirstChild("Sign")
+            local label = sign and sign:FindFirstChild("Label")
+            if label and label.Text then
+                -- O texto costuma ser "Aquiles782310's Lab"
+                ownerName = label.Text:match("([^']+)'s Lab") or label.Text:match("([^']+)")
+            end
+        end
+    end
+    
+    -- Checar pasta Grabbing no modelo do Player
+    if ownerName then
+        local ownerFolder = workspace:FindFirstChild(ownerName)
+        if ownerFolder then
+            local grabbingFolder = ownerFolder:FindFirstChild("Grabbing")
+            if grabbingFolder and #grabbingFolder:GetChildren() > 0 then
+                isGrabbing = true
+            end
+        end
+    end
+    
+    return ownerName, isGrabbing
+end
+
+local function GetAllBrainrots()
+    local list = {}
+    local bases = workspace:FindFirstChild("Client") and workspace.Client:FindFirstChild("Bases")
+    if not bases then return list end
+    
+    for _, base in ipairs(bases:GetChildren()) do
+        local ownerName, isGrabbing = GetBaseOwnerInfo(base.Name)
+        
+        local slots = base:FindFirstChild("Slots")
+        if slots then
+            for _, item in ipairs(slots:GetChildren()) do
+                local ui = item:FindFirstChild("Brainrot_UI")
+                local frame = ui and ui:FindFirstChild("Frame")
+                if frame then
+                    local titleLabel = frame:FindFirstChild("Title")
+                    local valNode = frame:FindFirstChild("Earn") or frame:FindFirstChild("Price")
+                    if valNode and titleLabel then
+                        local val = parseValue(valNode.Text)
+                        table.insert(list, {
+                            instance = item,
+                            name = titleLabel.Text,
+                            value = val,
+                            valueRaw = valNode.Text,
+                            id = item:GetFullName(),
+                            ownerName = ownerName,
+                            isGrabbing = isGrabbing
+                        })
+                    end
+                end
+            end
+        end
+    end
+    
+    -- Ordena os itens (do mais caro / que mais gera pro menor)
+    table.sort(list, function(a, b) return a.value > b.value end)
+    return list
+end
+
+-- [[ UI CONSTRUCTION MODULE ]]
+local UI = {}
+local ListContainer = nil
+
+function UI.MakeDraggable(topbarObject, object)
+	local dragging = false
+	local dragInput, mousePos, framePos
+
+	topbarObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			mousePos = input.Position
+			framePos = object.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+                    State.PosXScale = object.Position.X.Scale
+                    State.PosXOff = object.Position.X.Offset
+                    State.PosYScale = object.Position.Y.Scale
+                    State.PosYOff = object.Position.Y.Offset
+                    SaveConfig()
+				end
+			end)
+		end
+	end)
+
+	topbarObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - mousePos
+			object.Position = UDim2.new(framePos.X.Scale, framePos.X.Offset + delta.X, framePos.Y.Scale, framePos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+function UI.CreateButton(parent, name, text, bgColor, textColor, strokeColor)
+    local button = Instance.new("TextButton")
+    button.Name = name
+    button.Size = UDim2.new(0, 260, 0, 40)
+    button.BackgroundColor3 = bgColor or Theme.ButtonOFF
+    button.AutoButtonColor = true
+    button.Text = text
+    button.Font = Enum.Font.GothamMedium
+    button.TextColor3 = textColor or Theme.Text
+    button.TextSize = 13
+    button.Parent = parent
+
+    local bCorner = Instance.new("UICorner")
+    bCorner.CornerRadius = UDim.new(0, 6)
+    bCorner.Parent = button
+
+    local bStroke = Instance.new("UIStroke")
+    bStroke.Thickness = 1
+    bStroke.Color = strokeColor or Theme.Outline
+    bStroke.Parent = button
+
+    return button
+end
+
+function UI.CreateInput(parent, name, placeholder, defaultText)
+    local frame = Instance.new("Frame")
+    frame.Name = name .. "_Wrapper"
+    frame.Size = UDim2.new(0, 260, 0, 35)
+    frame.BackgroundColor3 = Theme.InputBox
+    frame.BorderSizePixel = 0
+    frame.Parent = parent
+
+    local iCorner = Instance.new("UICorner")
+    iCorner.CornerRadius = UDim.new(0, 6)
+    iCorner.Parent = frame
+
+    local iStroke = Instance.new("UIStroke")
+    iStroke.Thickness = 1
+    iStroke.Color = Theme.Outline
+    iStroke.Parent = frame
+
+    local placeholderLabel = Instance.new("TextLabel")
+    placeholderLabel.Name = "Placeholder"
+    placeholderLabel.Size = UDim2.new(0.6, 0, 1, 0)
+    placeholderLabel.Position = UDim2.new(0, 10, 0, 0)
+    placeholderLabel.BackgroundTransparency = 1
+    placeholderLabel.Text = placeholder
+    placeholderLabel.Font = Enum.Font.Gotham
+    placeholderLabel.TextColor3 = Theme.Subtitle
+    placeholderLabel.TextSize = 12
+    placeholderLabel.TextXAlignment = Enum.TextXAlignment.Left
+    placeholderLabel.Parent = frame
+
+    local input = Instance.new("TextBox")
+    input.Name = "ValueInput"
+    input.Size = UDim2.new(0.4, -10, 1, 0)
+    input.Position = UDim2.new(0.6, 0, 0, 0)
+    input.BackgroundTransparency = 1
+    input.Text = defaultText or ""
+    input.Font = Enum.Font.GothamMedium
+    input.TextColor3 = Theme.Text
+    input.TextSize = 13
+    input.TextXAlignment = Enum.TextXAlignment.Right
+    input.Parent = frame
+
+    return input
+end
+
+function UI.CreateListItem(parent, info)
+    local Frame = Instance.new("Frame")
+    Frame.Name = info.id
+    Frame.Size = UDim2.new(1, -10, 0, 40)
+    Frame.BackgroundColor3 = Theme.Header
+    Frame.BorderSizePixel = 0
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = Frame
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Theme.Outline
+    stroke.Thickness = 1
+    stroke.Parent = Frame
+    
+    local NameLabel = Instance.new("TextLabel")
+    NameLabel.Size = UDim2.new(0.5, 0, 0.5, 0)
+    NameLabel.Position = UDim2.new(0, 10, 0, 5)
+    NameLabel.BackgroundTransparency = 1
+    NameLabel.Text = info.name
+    NameLabel.Font = Enum.Font.GothamMedium
+    NameLabel.TextColor3 = Theme.Text
+    NameLabel.TextSize = 12
+    NameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    NameLabel.Parent = Frame
+    
+    local ValueLabel = Instance.new("TextLabel")
+    ValueLabel.Size = UDim2.new(0.5, 0, 0.5, 0)
+    ValueLabel.Position = UDim2.new(0, 10, 0.5, -2)
+    ValueLabel.BackgroundTransparency = 1
+    ValueLabel.Text = info.valueRaw .. " (" .. tostring(info.value) .. "M)"
+    ValueLabel.Font = Enum.Font.Gotham
+    ValueLabel.TextColor3 = Theme.AccentActive
+    ValueLabel.TextSize = 11
+    ValueLabel.TextXAlignment = Enum.TextXAlignment.Left
+    ValueLabel.Parent = Frame
+    
+    local TPBtn = UI.CreateButton(Frame, "TPBtn", "TP", Theme.ButtonOFF, Theme.Text, Theme.Outline)
+    TPBtn.Size = UDim2.new(0, 40, 0, 26)
+    TPBtn.Position = UDim2.new(1, -95, 0.5, -13)
+    TPBtn.MouseButton1Click:Connect(function()
+        TeleportTo(info.instance)
+    end)
+    
+    local BuyBtn = UI.CreateButton(Frame, "BuyBtn", "BUY", Theme.ButtonGreen, Theme.TextLight, Theme.ButtonGreen)
+    BuyBtn.Size = UDim2.new(0, 45, 0, 26)
+    BuyBtn.Position = UDim2.new(1, -50, 0.5, -13)
+    
+    -- Substitui o Botão BUY por [HIT] e colore de vermelho caso ele esteja roubando o item
+    if info.isGrabbing then
+        BuyBtn.Text = "HIT"
+        BuyBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
+        BuyBtn.UIStroke.Color = Color3.fromRGB(231, 76, 60)
+        BuyBtn.MouseButton1Click:Connect(function()
+            if info.ownerName then
+                local ownerFolder = workspace:FindFirstChild(info.ownerName)
+                local hrp = ownerFolder and ownerFolder:FindFirstChild("HumanoidRootPart")
+                if hrp and localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                    localPlayer.Character.HumanoidRootPart.CFrame = hrp.CFrame + Vector3.new(0, 2.5, 0)
+                    
+                    -- Equip and Hit logic
+                    task.spawn(function()
+                        task.wait(0.2)
+                        
+                        -- Puxar da Mochila se tiver lá e não na character
+                        local batTool = localPlayer.Backpack:FindFirstChild("Bat")
+                        if batTool then
+                            batTool.Parent = localPlayer.Character
+                        end
+                        
+                        -- Pegar do Character se ja estivesse equipado ou acabamos de equipar
+                        local batChar = localPlayer.Character:FindFirstChild("Bat")
+                        if batChar and batChar:IsA("Tool") then
+                            batChar:Activate()
+                        end
+                    end)
+                end
+            end
+        end)
+    else
+        BuyBtn.MouseButton1Click:Connect(function()
+            BuyItem(info.instance)
+        end)
+    end
+    
+    Frame.Parent = parent
+end
+
+function UI.Build()
+    local oldGui = game.CoreGui:FindFirstChild("AntigravitySniperPanel")
+    if oldGui then oldGui:Destroy() end
+
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "AntigravitySniperPanel"
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.Parent = game.CoreGui
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Name = "MainFrame"
+    MainFrame.Size = UDim2.new(0, 310, 0, 400)
+    MainFrame.Position = UDim2.new(State.PosXScale, State.PosXOff, State.PosYScale, State.PosYOff)
+    MainFrame.BackgroundColor3 = Theme.Background
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Active = true
+    MainFrame.Parent = ScreenGui
+
+    local UICorner = Instance.new("UICorner")
+    UICorner.CornerRadius = UDim.new(0, 10)
+    UICorner.Parent = MainFrame
+
+    local UIStroke = Instance.new("UIStroke")
+    UIStroke.Thickness = 1
+    UIStroke.Color = Theme.Outline
+    UIStroke.Parent = MainFrame
+
+    -- Drag Bar
+    local DragBar = Instance.new("Frame")
+    DragBar.Name = "DragBar"
+    DragBar.Size = UDim2.new(1, 0, 0, 30)
+    DragBar.BackgroundColor3 = Theme.Background
+    DragBar.BorderSizePixel = 0
+    DragBar.Active = true
+    DragBar.Parent = MainFrame
+
+    local DragCorner = Instance.new("UICorner")
+    DragCorner.CornerRadius = UDim.new(0, 10)
+    DragCorner.Parent = DragBar
+    
+    local DragIndicator = Instance.new("Frame")
+    DragIndicator.Size = UDim2.new(0, 50, 0, 5)
+    DragIndicator.Position = UDim2.new(0.5, -25, 0.5, -2)
+    DragIndicator.BackgroundColor3 = Theme.Outline
+    DragIndicator.BorderSizePixel = 0
+    DragIndicator.Parent = DragBar
+    
+    local dCorner = Instance.new("UICorner")
+    dCorner.CornerRadius = UDim.new(1, 0)
+    dCorner.Parent = DragIndicator
+    
+    -- Title Label
+    local TitleLabel = Instance.new("TextLabel")
+    TitleLabel.Size = UDim2.new(1, 0, 0, 20)
+    TitleLabel.Position = UDim2.new(0, 0, 0, 35)
+    TitleLabel.BackgroundTransparency = 1
+    TitleLabel.Text = "SNIPE BASES V1"
+    TitleLabel.Font = Enum.Font.GothamBold
+    TitleLabel.TextColor3 = Theme.Text
+    TitleLabel.TextSize = 14
+    TitleLabel.Parent = MainFrame
+
+    -- Controls Wrap
+    local Controls = Instance.new("Frame")
+    Controls.Size = UDim2.new(1, 0, 0, 90)
+    Controls.Position = UDim2.new(0, 0, 0, 60)
+    Controls.BackgroundTransparency = 1
+    Controls.Parent = MainFrame
+    
+    local CList = Instance.new("UIListLayout")
+    CList.Padding = UDim.new(0, 5)
+    CList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    CList.Parent = Controls
+
+    -- Auto Sniper Toggle
+    local ajBtnColor = State.AutoSniperEnabled and Theme.ButtonON or Theme.ButtonOFF
+    local ajTxtColor = State.AutoSniperEnabled and Theme.TextLight or Theme.Text
+    local ajStrColor = State.AutoSniperEnabled and Theme.AccentActive or Theme.AccentMuted
+    
+    local AutoSniperBtn = UI.CreateButton(Controls, "AutoSniperBtn", "Auto Sniper: " .. (State.AutoSniperEnabled and "ON" or "OFF"), ajBtnColor, ajTxtColor, ajStrColor)
+    AutoSniperBtn.MouseButton1Click:Connect(function()
+        State.AutoSniperEnabled = not State.AutoSniperEnabled
+        AutoSniperBtn.Text = "Auto Sniper: " .. (State.AutoSniperEnabled and "ON" or "OFF")
+        AutoSniperBtn.BackgroundColor3 = State.AutoSniperEnabled and Theme.ButtonON or Theme.ButtonOFF
+        AutoSniperBtn.TextColor3 = State.AutoSniperEnabled and Theme.TextLight or Theme.Text
+        AutoSniperBtn.UIStroke.Color = State.AutoSniperEnabled and Theme.AccentActive or Theme.AccentMuted
+        SaveConfig()
+    end)
+
+    -- Filter Input
+    local FilterInput = UI.CreateInput(Controls, "FilterInput", "Filtro (M): ", tostring(State.SniperMinMillion))
+    FilterInput.FocusLost:Connect(function()
+        local val = tonumber(FilterInput.Text)
+        if val then
+            State.SniperMinMillion = val
+            SaveConfig()
+        else
+            FilterInput.Text = tostring(State.SniperMinMillion)
+        end
+    end)
+
+    -- Divisor
+    local Divisor = Instance.new("Frame")
+    Divisor.Size = UDim2.new(0, 260, 0, 1)
+    Divisor.Position = UDim2.new(0.5, -130, 0, 155)
+    Divisor.BackgroundColor3 = Theme.Outline
+    Divisor.BorderSizePixel = 0
+    Divisor.Parent = MainFrame
+
+    -- Scrolling List
+    ListContainer = Instance.new("ScrollingFrame")
+    ListContainer.Size = UDim2.new(1, 0, 1, -165)
+    ListContainer.Position = UDim2.new(0, 0, 0, 160)
+    ListContainer.BackgroundTransparency = 1
+    ListContainer.ScrollBarThickness = 4
+    ListContainer.ScrollBarImageColor3 = Theme.AccentMuted
+    ListContainer.CanvasSize = UDim2.new(0, 0, 0, 0)
+    ListContainer.Parent = MainFrame
+    
+    local LLayout = Instance.new("UIListLayout")
+    LLayout.Padding = UDim.new(0, 5)
+    LLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    LLayout.Parent = ListContainer
+    
+    UI.MakeDraggable(DragBar, MainFrame)
+end
+
+-- [[ LOGIC UPDATER ]]
+local function RefreshUIList()
+    if not ListContainer then return end
+    
+    local items = GetAllBrainrots()
+    local validCount = 0
+    
+    -- Limpa as caixas velhas para recriar as novas com infos atualizadas
+    for _, child in ipairs(ListContainer:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+    
+    for _, info in ipairs(items) do
+        if info.value >= State.SniperMinMillion then
+            UI.CreateListItem(ListContainer, info)
+            validCount = validCount + 1
+        end
+    end
+    
+    ListContainer.CanvasSize = UDim2.new(0, 0, 0, validCount * 45 + 10)
+end
+
+task.spawn(function()
+    while task.wait(1) do
+        pcall(RefreshUIList)
+    end
+end)
+
+-- [[ AUTO SNIPER THREAD ]]
+local autoSniperRunning = false
+task.spawn(function()
+    while task.wait(0.5) do
+        if State.AutoSniperEnabled and not autoSniperRunning then
+            autoSniperRunning = true
+            pcall(function()
+                local items = GetAllBrainrots()
+                local bestItem = nil
+                
+                -- Decide o melhor alvo (maior valor >= min, priorizando os disponiveis, e em 2o lugar os grabs para bater)
+                for _, info in ipairs(items) do
+                    if info.value >= State.SniperMinMillion then
+                        bestItem = info
+                        break
+                    end
+                end
+                
+                if bestItem then
+                    if bestItem.isGrabbing then
+                        print("[SNIPER] Auto Attack ativado no dono de: " .. bestItem.name .. " (" .. bestItem.value .. "M)")
+                        if bestItem.ownerName then
+                            local ownerFolder = workspace:FindFirstChild(bestItem.ownerName)
+                            local hrp = ownerFolder and ownerFolder:FindFirstChild("HumanoidRootPart")
+                            if hrp and localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                                localPlayer.Character.HumanoidRootPart.CFrame = hrp.CFrame + Vector3.new(0, 2.5, 0)
+                                task.wait(0.2)
+                                
+                                local batTool = localPlayer.Backpack:FindFirstChild("Bat")
+                                if batTool then batTool.Parent = localPlayer.Character end
+                                
+                                local batChar = localPlayer.Character:FindFirstChild("Bat")
+                                if batChar and batChar:IsA("Tool") then batChar:Activate() end
+                            end
+                        end
+                        task.wait(0.5) -- Pausa menor só pro hit registrar e ele dropar o item pro proximo loop pegar 
+                    else
+                        print("[SNIPER] Auto Buy ativado em: " .. bestItem.name .. " (" .. bestItem.value .. "M)")
+                        TeleportTo(bestItem.instance)
+                        task.wait(0.3) -- Espera o jogador cair/estabilizar no TP
+                        BuyItem(bestItem.instance)
+                        
+                        -- Pausa longa caso tenha comprado pra esperar o item da base sumir e evitar click fantasma seguido.
+                        task.wait(3) 
+                    end
+                end
+            end)
+            autoSniperRunning = false
+        end
+    end
+end)
+
+UI.Build()
+print("--- SNIPER PANEL V1 INICIADO COM SUCESSO ---")
+
+
+-- [[ ScriptPainel ]]
+repeat task.wait() until game:IsLoaded()
+
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local localPlayer = Players.LocalPlayer
+local SERVER_URL = "https://kinsley-viruslike-bernie.ngrok-free.dev"
+local PLACE_ID = 93862983804718
+
+-- [[ CONFIG PATH ]]
+local CONFIG_FILE = localPlayer.Name .. "_config.json"
+
+-- [[ STATE ]]
+local State = {
+    EspEnabled = false,
+    AutoJoinEnabled = false,
+    LastSeenJobId = nil,
+    EspMinMillion = 1,
+    AutoJoinMinMillion = 1,
+    PosXScale = 0.5,
+    PosXOff = -145,
+    PosYScale = 0.5,
+    PosYOff = -175,
+    GuiVisible = true
+}
+
+-- Load Config
+local function LoadConfig()
+    if isfile and isfile(CONFIG_FILE) then
+        local success, result = pcall(function()
+            local contents = readfile(CONFIG_FILE)
+            return HttpService:JSONDecode(contents)
+        end)
+        if success and result then
+            State.EspEnabled = result.EspEnabled or false
+            State.AutoJoinEnabled = result.AutoJoinEnabled or false
+            State.EspMinMillion = tonumber(result.EspMinMillion) or 1
+            State.AutoJoinMinMillion = tonumber(result.AutoJoinMinMillion) or 1
+            
+            if result.PosXScale then
+                State.PosXScale = tonumber(result.PosXScale)
+                State.PosXOff = tonumber(result.PosXOff)
+                State.PosYScale = tonumber(result.PosYScale)
+                State.PosYOff = tonumber(result.PosYOff)
+            end
+            
+            if result.GuiVisible ~= nil then
+                State.GuiVisible = result.GuiVisible
+            end
+        end
+    end
+end
+LoadConfig()
+
+local function SaveConfig()
+    if writefile then
+        pcall(function()
+            local data = {
+                EspEnabled = State.EspEnabled,
+                AutoJoinEnabled = State.AutoJoinEnabled,
+                EspMinMillion = State.EspMinMillion,
+                AutoJoinMinMillion = State.AutoJoinMinMillion,
+                PosXScale = State.PosXScale,
+                PosXOff = State.PosXOff,
+                PosYScale = State.PosYScale,
+                PosYOff = State.PosYOff,
+                GuiVisible = State.GuiVisible
+            }
+            writefile(CONFIG_FILE, HttpService:JSONEncode(data))
+        end)
+    end
+end
+
+-- [[ THEME ]]
+local Theme = {
+    Background = Color3.fromRGB(245, 245, 245),
+    Header = Color3.fromRGB(255, 255, 255),
+    AccentMuted = Color3.fromRGB(150, 150, 150),
+    AccentActive = Color3.fromRGB(70, 130, 240),
+    Text = Color3.fromRGB(40, 40, 40),
+    TextLight = Color3.fromRGB(255, 255, 255),
+    Subtitle = Color3.fromRGB(120, 120, 120),
+    InputBox = Color3.fromRGB(225, 225, 225),
+    Outline = Color3.fromRGB(200, 200, 200),
+    ButtonOFF = Color3.fromRGB(210, 210, 210),
+    ButtonON = Color3.fromRGB(70, 130, 240),
+    ButtonAction = Color3.fromRGB(130, 100, 230)
+}
+
+-- [[ HELPER FUNCTIONS ]]
+local function parseValue(text)
+    if not text then return 0 end
+    local numericPart = text:match("%$(%d+%.?%d*)")
+    local num = tonumber(numericPart)
+    if not num then return 0 end
+    
+    if text:find("T") then return num * 1000000 
+    elseif text:find("B") then return num * 1000 
+    elseif text:find("M") then return num end
+    return num / 1000000
+end
+
+local function getRGB()
+    local t = tick()
+    return Color3.fromHSV(t % 5 / 5, 0.6, 1)
+end
+
+-- [[ ESP MODULE ]]
+local ESP = {}
+local ESP_FOLDER = Instance.new("Folder")
+ESP_FOLDER.Name = "Brainrot_ESP_Premium"
+ESP_FOLDER.Parent = game.CoreGui
+
+function ESP.Clear()
+    ESP_FOLDER:ClearAllChildren()
+end
+
+function ESP.Apply(item, name, valueText)
+    local id = item:GetFullName()
+    local existing = ESP_FOLDER:FindFirstChild(id)
+    
+    if not existing then
+        local entry = Instance.new("Folder")
+        entry.Name = id
+        entry.Parent = ESP_FOLDER
+        
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "Glow"
+        highlight.Parent = entry
+        highlight.Adornee = item
+        highlight.FillTransparency = 0.6
+        highlight.OutlineTransparency = 0
+        
+        local bgui = Instance.new("BillboardGui")
+        bgui.Name = "InfoGui"
+        bgui.Parent = entry
+        bgui.Adornee = item
+        bgui.Size = UDim2.new(0, 160, 0, 60)
+        bgui.StudsOffset = Vector3.new(0, 4, 0)
+        bgui.AlwaysOnTop = true
+        bgui.ClipsDescendants = false
+
+        local frame = Instance.new("Frame")
+        frame.Name = "Container"
+        frame.Parent = bgui
+        frame.Size = UDim2.new(1, 0, 1, 0)
+        frame.BackgroundColor3 = Color3.fromRGB(240, 240, 240)
+        frame.BackgroundTransparency = 0.2
+        frame.BorderSizePixel = 0
+        
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = frame
+        
+        local stroke = Instance.new("UIStroke")
+        stroke.Name = "Outline"
+        stroke.Thickness = 2
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        stroke.Parent = frame
+        
+        local titleLabel = Instance.new("TextLabel")
+        titleLabel.Name = "TitleLabel"
+        titleLabel.Parent = frame
+        titleLabel.Size = UDim2.new(1, 0, 0.5, 0)
+        titleLabel.Position = UDim2.new(0, 0, 0.1, 0)
+        titleLabel.BackgroundTransparency = 1
+        titleLabel.TextColor3 = Theme.Text
+        titleLabel.Font = Enum.Font.GothamMedium
+        titleLabel.TextScaled = true
+        titleLabel.Text = "✨ " .. name
+        
+        local valueLabel = Instance.new("TextLabel")
+        valueLabel.Name = "ValueLabel"
+        valueLabel.Parent = frame
+        valueLabel.Size = UDim2.new(1, 0, 0.35, 0)
+        valueLabel.Position = UDim2.new(0, 0, 0.55, 0)
+        valueLabel.BackgroundTransparency = 1
+        valueLabel.TextColor3 = Theme.Text
+        valueLabel.Font = Enum.Font.GothamBold
+        valueLabel.TextScaled = true
+        valueLabel.Text = "💰 " .. valueText
+        
+        local tag = Instance.new("ObjectValue")
+        tag.Name = "TargetItem"
+        tag.Value = item
+        tag.Parent = entry
+    end
+end
+
+function ESP.Update()
+    if not State.EspEnabled then 
+        ESP.Clear()
+        return 
+    end
+
+    local currentTargets = {}
+    
+    local paths = {
+        {path = workspace:FindFirstChild("Client") and workspace.Client:FindFirstChild("Path") and workspace.Client.Path:FindFirstChild("Brainrots"), label = "Brainrot"},
+        {path = workspace:FindFirstChild("Client") and workspace.Client:FindFirstChild("Bases"), label = "Base Item", isBase = true}
+    }
+
+    for _, config in ipairs(paths) do
+        if config.path then
+            local children = {}
+            if config.isBase then
+                for _, base in ipairs(config.path:GetChildren()) do
+                    local slots = base:FindFirstChild("Slots")
+                    if slots then
+                        for _, it in ipairs(slots:GetChildren()) do table.insert(children, it) end
+                    end
+                end
+            else
+                children = config.path:GetChildren()
+            end
+
+            for _, item in ipairs(children) do
+                local ui = item:FindFirstChild("Brainrot_UI")
+                local frame = ui and ui:FindFirstChild("Frame")
+                if frame then
+                    local title = frame:FindFirstChild("Title")
+                    local valNode = frame:FindFirstChild("Earn") or frame:FindFirstChild("Price")
+                    if valNode then
+                        local val = parseValue(valNode.Text)
+                        if val >= State.EspMinMillion then
+                            ESP.Apply(item, title and title.Text or config.label, valNode.Text)
+                            currentTargets[item:GetFullName()] = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    
+    for _, child in ipairs(ESP_FOLDER:GetChildren()) do
+        if not currentTargets[child.Name] then
+            child:Destroy()
+        end
+    end
+end
+
+function ESP.Toggle(button)
+    State.EspEnabled = not State.EspEnabled
+    button.Text = "ESP: " .. (State.EspEnabled and "ON" or "OFF")
+    
+    button.BackgroundColor3 = State.EspEnabled and Theme.ButtonON or Theme.ButtonOFF
+    button.TextColor3 = State.EspEnabled and Theme.TextLight or Theme.Text
+    button.UIStroke.Color = State.EspEnabled and Theme.AccentActive or Theme.AccentMuted
+    
+    SaveConfig()
+    ESP.Update()
+end
+
+-- Animation Loop (RGB & Floating)
+RunService.RenderStepped:Connect(function()
+    if not State.EspEnabled then return end
+    
+    local rgb = getRGB()
+    local hoverOffset = Vector3.new(0, math.sin(tick() * 2) * 0.5, 0)
+
+    for _, entry in ipairs(ESP_FOLDER:GetChildren()) do
+        local glow = entry:FindFirstChild("Glow")
+        local info = entry:FindFirstChild("InfoGui")
+        
+        if glow then
+            glow.FillColor = rgb
+            glow.OutlineColor = rgb
+        end
+        
+        if info then
+            info.StudsOffset = Vector3.new(0, 4, 0) + hoverOffset
+            local container = info:FindFirstChild("Container")
+            if container then
+                local outline = container:FindFirstChild("Outline")
+                if outline then outline.Color = rgb end
+                
+                local vLabel = container:FindFirstChild("ValueLabel")
+                if vLabel then vLabel.TextColor3 = rgb end
+            end
+        end
+    end
+end)
+
+-- [[ AUTO JOIN MODULE ]]
+local AutoJoin = {}
+
+function AutoJoin.FetchTarget()
+    local success, response = pcall(function()
+        return game:HttpGet(SERVER_URL .. "/get-latest-target")
+    end)
+    
+    if success and response then
+        local data = HttpService:JSONDecode(response)
+        if data and data.jobId and (tonumber(data.totalValue) or 0) >= State.AutoJoinMinMillion then
+            return data
+        end
+    end
+    return nil
+end
+
+function AutoJoin.Loop()
+    task.spawn(function()
+        while task.wait(2) do
+            if State.AutoJoinEnabled then
+                local target = AutoJoin.FetchTarget()
+                if target and target.jobId ~= State.LastSeenJobId then
+                    State.LastSeenJobId = target.jobId
+                    print("!!! AUTO JOIN: Redirecionando para " .. target.jobId .. " (Valor: " .. target.totalValue .. "M)")
+                    
+                    -- Tocar som de notificação
+                    pcall(function()
+                        local sound = Instance.new("Sound")
+                        sound.SoundId = "rbxassetid://4590662766"
+                        sound.Volume = 10
+                        sound.Parent = game:GetService("CoreGui")
+                        sound:Play()
+                    end)
+                    
+                    task.wait(0.5) -- Pequena pausa para você ouvir o som antes do jogo congelar
+                    TeleportService:TeleportToPlaceInstance(PLACE_ID, target.jobId, localPlayer)
+                    task.wait(10) 
+                end
+            end
+            
+            pcall(function() ESP.Update() end)
+        end
+    end)
+end
+
+function AutoJoin.Toggle(button)
+    State.AutoJoinEnabled = not State.AutoJoinEnabled
+    
+    if State.AutoJoinEnabled then
+        local target = AutoJoin.FetchTarget()
+        State.LastSeenJobId = target and target.jobId or game.JobId
+        button.Text = "Auto Join: Waiting..."
+    else
+        button.Text = "Auto Join: OFF"
+    end
+    
+    button.BackgroundColor3 = State.AutoJoinEnabled and Theme.ButtonON or Theme.ButtonOFF
+    button.TextColor3 = State.AutoJoinEnabled and Theme.TextLight or Theme.Text
+    button.UIStroke.Color = State.AutoJoinEnabled and Theme.AccentActive or Theme.AccentMuted
+
+    SaveConfig()
+end
+
+-- [[ UI CONSTRUCTION MODULE ]]
+local UI = {}
+
+function UI.MakeDraggable(topbarObject, object)
+	local dragging = false
+	local dragInput, mousePos, framePos
+
+	topbarObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			mousePos = input.Position
+			framePos = object.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+                    State.PosXScale = object.Position.X.Scale
+                    State.PosXOff = object.Position.X.Offset
+                    State.PosYScale = object.Position.Y.Scale
+                    State.PosYOff = object.Position.Y.Offset
+                    SaveConfig()
+				end
+			end)
+		end
+	end)
+
+	topbarObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - mousePos
+			object.Position = UDim2.new(framePos.X.Scale, framePos.X.Offset + delta.X, framePos.Y.Scale, framePos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+function UI.CreateButton(parent, name, text, bgColor, textColor, strokeColor)
+    local button = Instance.new("TextButton")
+    button.Name = name
+    button.Size = UDim2.new(0, 260, 0, 40)
+    button.BackgroundColor3 = bgColor or Theme.ButtonOFF
+    button.AutoButtonColor = true
+    button.Text = text
+    button.Font = Enum.Font.GothamMedium
+    button.TextColor3 = textColor or Theme.Text
+    button.TextSize = 13
+    button.Parent = parent
+
+    local bCorner = Instance.new("UICorner")
+    bCorner.CornerRadius = UDim.new(0, 6)
+    bCorner.Parent = button
+
+    local bStroke = Instance.new("UIStroke")
+    bStroke.Thickness = 1
+    bStroke.Color = strokeColor or Theme.Outline
+    bStroke.Parent = button
+
+    return button
+end
+
+function UI.CreateInput(parent, name, placeholder, defaultText)
+    local frame = Instance.new("Frame")
+    frame.Name = name .. "_Wrapper"
+    frame.Size = UDim2.new(0, 260, 0, 35)
+    frame.BackgroundColor3 = Theme.InputBox
+    frame.BorderSizePixel = 0
+    frame.Parent = parent
+
+    local iCorner = Instance.new("UICorner")
+    iCorner.CornerRadius = UDim.new(0, 6)
+    iCorner.Parent = frame
+
+    local iStroke = Instance.new("UIStroke")
+    iStroke.Thickness = 1
+    iStroke.Color = Theme.Outline
+    iStroke.Parent = frame
+
+    local placeholderLabel = Instance.new("TextLabel")
+    placeholderLabel.Name = "Placeholder"
+    placeholderLabel.Size = UDim2.new(0.6, 0, 1, 0)
+    placeholderLabel.Position = UDim2.new(0, 10, 0, 0)
+    placeholderLabel.BackgroundTransparency = 1
+    placeholderLabel.Text = placeholder
+    placeholderLabel.Font = Enum.Font.Gotham
+    placeholderLabel.TextColor3 = Theme.Subtitle
+    placeholderLabel.TextSize = 12
+    placeholderLabel.TextXAlignment = Enum.TextXAlignment.Left
+    placeholderLabel.Parent = frame
+
+    local input = Instance.new("TextBox")
+    input.Name = "ValueInput"
+    input.Size = UDim2.new(0.4, -10, 1, 0)
+    input.Position = UDim2.new(0.6, 0, 0, 0)
+    input.BackgroundTransparency = 1
+    input.Text = defaultText or ""
+    input.Font = Enum.Font.GothamMedium
+    input.TextColor3 = Theme.Text
+    input.TextSize = 13
+    input.TextXAlignment = Enum.TextXAlignment.Right
+    input.Parent = frame
+
+    return input
+end
+
+function UI.Build()
+    -- Base Gui
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "AntigravityLabPanel"
+    ScreenGui.ResetOnSpawn = false
+    ScreenGui.Enabled = State.GuiVisible
+    ScreenGui.Parent = game.CoreGui
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Name = "MainFrame"
+    MainFrame.Size = UDim2.new(0, 290, 0, 350)
+    MainFrame.Position = UDim2.new(State.PosXScale, State.PosXOff, State.PosYScale, State.PosYOff)
+    MainFrame.BackgroundColor3 = Theme.Background
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Active = true
+    MainFrame.Parent = ScreenGui
+
+    local UICorner = Instance.new("UICorner")
+    UICorner.CornerRadius = UDim.new(0, 10)
+    UICorner.Parent = MainFrame
+
+    local UIStroke = Instance.new("UIStroke")
+    UIStroke.Thickness = 1
+    UIStroke.Color = Theme.Outline
+    UIStroke.Parent = MainFrame
+
+    -- Drag Bar
+    local DragBar = Instance.new("Frame")
+    DragBar.Name = "DragBar"
+    DragBar.Size = UDim2.new(1, 0, 0, 30)
+    DragBar.BackgroundColor3 = Theme.Background
+    DragBar.BorderSizePixel = 0
+    DragBar.Active = true
+    DragBar.Parent = MainFrame
+
+    local DragCorner = Instance.new("UICorner")
+    DragCorner.CornerRadius = UDim.new(0, 10)
+    DragCorner.Parent = DragBar
+    
+    local DragIndicator = Instance.new("Frame")
+    DragIndicator.Size = UDim2.new(0, 50, 0, 5)
+    DragIndicator.Position = UDim2.new(0.5, -25, 0.5, -2)
+    DragIndicator.BackgroundColor3 = Theme.Outline
+    DragIndicator.BorderSizePixel = 0
+    DragIndicator.Parent = DragBar
+    
+    local dCorner = Instance.new("UICorner")
+    dCorner.CornerRadius = UDim.new(1, 0)
+    dCorner.Parent = DragIndicator
+
+    -- Content Scroll
+    local Content = Instance.new("ScrollingFrame")
+    Content.Size = UDim2.new(1, 0, 1, -30)
+    Content.Position = UDim2.new(0, 0, 0, 30)
+    Content.BackgroundTransparency = 1
+    Content.CanvasSize = UDim2.new(0, 0, 0, 340)
+    Content.ScrollBarThickness = 0
+    Content.Parent = MainFrame
+
+    local UIListLayout = Instance.new("UIListLayout")
+    UIListLayout.Padding = UDim.new(0, 10)
+    UIListLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    UIListLayout.Parent = Content
+
+    -- ESP Section
+    local espBtnColor = State.EspEnabled and Theme.ButtonON or Theme.ButtonOFF
+    local espTxtColor = State.EspEnabled and Theme.TextLight or Theme.Text
+    local espStrColor = State.EspEnabled and Theme.AccentActive or Theme.AccentMuted
+    
+    local ESPButton = UI.CreateButton(Content, "ESPButton", "ESP Premium: " .. (State.EspEnabled and "ON" or "OFF"), espBtnColor, espTxtColor, espStrColor)
+    ESPButton.MouseButton1Click:Connect(function() ESP.Toggle(ESPButton) end)
+
+    local ESPInput = UI.CreateInput(Content, "ESPInput", "Min. Value (M): ", tostring(State.EspMinMillion))
+    ESPInput.FocusLost:Connect(function()
+        local val = tonumber(ESPInput.Text)
+        if val then
+            State.EspMinMillion = val
+            SaveConfig()
+            ESP.Update()
+        else
+            ESPInput.Text = tostring(State.EspMinMillion)
+        end
+    end)
+
+    -- Auto Join Section
+    local ajBtnColor = State.AutoJoinEnabled and Theme.ButtonON or Theme.ButtonOFF
+    local ajTxtColor = State.AutoJoinEnabled and Theme.TextLight or Theme.Text
+    local ajStrColor = State.AutoJoinEnabled and Theme.AccentActive or Theme.AccentMuted
+    
+    local AutoJoinButton = UI.CreateButton(Content, "AutoJoinButton", "Auto Join: " .. (State.AutoJoinEnabled and "Waiting..." or "OFF"), ajBtnColor, ajTxtColor, ajStrColor)
+    AutoJoinButton.MouseButton1Click:Connect(function() AutoJoin.Toggle(AutoJoinButton) end)
+
+    local AutoJoinInput = UI.CreateInput(Content, "AutoJoinInput", "Target Min. (M): ", tostring(State.AutoJoinMinMillion))
+    AutoJoinInput.FocusLost:Connect(function()
+        local val = tonumber(AutoJoinInput.Text)
+        if val then
+            State.AutoJoinMinMillion = val
+            SaveConfig()
+        else
+            AutoJoinInput.Text = tostring(State.AutoJoinMinMillion)
+        end
+    end)
+    
+    -- Separador Clean
+    local Spacer = Instance.new("Frame")
+    Spacer.Size = UDim2.new(0, 240, 0, 1)
+    Spacer.BackgroundColor3 = Theme.Outline
+    Spacer.BorderSizePixel = 0
+    Spacer.Parent = Content
+
+    -- Manual JID Mínimo
+    local JIDInputWrap = Instance.new("Frame")
+    JIDInputWrap.Name = "JIDInputWrap"
+    JIDInputWrap.Size = UDim2.new(0, 260, 0, 35)
+    JIDInputWrap.BackgroundColor3 = Theme.InputBox
+    JIDInputWrap.BorderSizePixel = 0
+    JIDInputWrap.Parent = Content
+
+    local iCorner = Instance.new("UICorner")
+    iCorner.CornerRadius = UDim.new(0, 6)
+    iCorner.Parent = JIDInputWrap
+    local iStroke = Instance.new("UIStroke")
+    iStroke.Thickness = 1
+    iStroke.Color = Theme.Outline
+    iStroke.Parent = JIDInputWrap
+
+    local JIDInput = Instance.new("TextBox")
+    JIDInput.Size = UDim2.new(1, -20, 1, 0)
+    JIDInput.Position = UDim2.new(0, 10, 0, 0)
+    JIDInput.BackgroundTransparency = 1
+    JIDInput.PlaceholderText = "Paste JobID here..."
+    JIDInput.Text = ""
+    JIDInput.Font = Enum.Font.Gotham
+    JIDInput.TextColor3 = Theme.Text
+    JIDInput.TextSize = 12
+    JIDInput.TextXAlignment = Enum.TextXAlignment.Left
+    JIDInput.Parent = JIDInputWrap
+
+    local JoinButton = UI.CreateButton(Content, "JoinButton", "JOIN SERVER", Theme.ButtonAction, Theme.TextLight, Theme.ButtonAction)
+    JoinButton.MouseButton1Click:Connect(function()
+        local jid = JIDInput.Text:gsub("%s+", "")
+        if #jid > 10 then
+            print("TENTANDO ENTRAR NO JOBID: " .. jid)
+            TeleportService:TeleportToPlaceInstance(PLACE_ID, jid, localPlayer)
+        else
+            JoinButton.Text = "INVALID JOBID!"
+            task.wait(2)
+            JoinButton.Text = "JOIN SERVER"
+        end
+    end)
+    
+    UI.MakeDraggable(DragBar, MainFrame)
+    
+    -- Toggle UI Shortcut (Key U)
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if not gameProcessed and input.KeyCode == Enum.KeyCode.U then
+            State.GuiVisible = not State.GuiVisible
+            ScreenGui.Enabled = State.GuiVisible
+            SaveConfig()
+        end
+    end)
+    
+    if State.EspEnabled then ESP.Update() end
+end
+
+-- [[ INITIALIZATION ]]
+UI.Build()
+
+if State.AutoJoinEnabled then
+    local target = AutoJoin.FetchTarget()
+    State.LastSeenJobId = target and target.jobId or game.JobId
+end
+
+AutoJoin.Loop()
+
+print("--- PAINEL MINIMALISTA CARREGADO [" .. CONFIG_FILE .. "] ---")
